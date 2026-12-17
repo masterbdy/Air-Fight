@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>AR Shooter</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;user-select:none;-webkit-user-select:none;touch-action:none}
+body{overflow:hidden;background:#000;color:#fff;font:600 14px system-ui,sans-serif;position:fixed;inset:0}
+video{position:fixed;width:100%;height:100%;object-fit:cover;transition:transform .15s}
+.full{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+#menu,#end{background:#1b2a4a;z-index:5}
+#end{display:none}
+h1{font-size:40px;letter-spacing:3px}
+button,input{font:inherit;border:1px solid #fff8;border-radius:8px;padding:10px 18px;background:#2f5fe0;color:#fff}
+input{background:#0004;text-align:center;width:180px;user-select:text;-webkit-user-select:text;touch-action:auto}
+.b{position:fixed;width:64px;height:64px;border-radius:50%;background:#0005;padding:0;z-index:2}
+#flash{pointer-events:none;box-shadow:inset 0 0 120px 40px #c00;opacity:0;transition:opacity .3s}
+#cross{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);font-size:30px;pointer-events:none}
+#dmg{position:fixed;left:50%;top:36%;transform:translateX(-50%);font-size:22px}
+#msg{position:fixed;left:50%;top:12px;transform:translateX(-50%);background:#1b2a4acc;padding:4px 14px;white-space:nowrap}
+.bar{position:fixed;top:60px;width:6px;height:110px;background:#fff3;display:flex;align-items:flex-end}
+.bar i{width:100%;background:#fff}
+#gun{position:fixed;right:12%;bottom:-6px;width:42%;max-width:360px;pointer-events:none;animation:bob 2.4s ease-in-out infinite}
+#wp{width:100%;overflow:visible;transform-origin:80% 90%}
+@keyframes bob{50%{translate:0 6px}}
+</style>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<div id="flash" class="full"></div>
+<div id="gun"><svg id="wp" viewBox="-40 -30 250 160">
+<g id="art"></g>
+<path id="mf" d="M0 0l-34-12 18 12-30 4 30 6-16 14z" fill="#ffd34d" stroke="#ff7a00" stroke-width="3" opacity="0"/>
+<rect id="shell" x="90" y="34" width="12" height="6" rx="2" fill="#e8b33c" opacity="0"/>
+</svg></div>
+<div id="cross">⌖</div><div id="dmg"></div><div id="msg"></div>
+<div class="bar" style="left:14px"><i id="hpb"></i></div>
+<div class="bar" style="right:14px"><i id="amb"></i></div>
+<div id="hud" style="position:fixed;top:176px;left:12px;right:12px;display:flex;justify-content:space-between"><span id="hp"></span><span id="am"></span></div>
+<button class="b" id="fire" style="right:20px;bottom:30px">FIRE</button>
+<button class="b" id="sw" style="right:105px;bottom:100px;width:90px;border-radius:12px;height:44px"></button>
+<button class="b" id="aim" style="right:30px;bottom:110px">AIM</button>
+<button class="b" id="rel" style="right:105px;bottom:20px">⟳</button>
+<button class="b" id="nade" style="left:24px;bottom:30px">💣<small id="nn"></small></button>
+<button class="b" id="fire2" style="left:30px;bottom:110px">FIRE</button>
+
+<div id="menu" class="full">
+<h1>FREE FOR ALL</h1>
+<button id="perm" style="background:#1f9d55">📷 ক্যামেরা অনুমতি দাও</button>
+<button id="host">নতুন ম্যাচ বানাও</button>
+<input id="code" inputmode="numeric" placeholder="৪ সংখ্যার কোড">
+<button id="join">ম্যাচে যোগ দাও</button>
+<button id="solo" style="background:#555">একা প্র্যাকটিস</button>
+<div id="st" style="max-width:90%;text-align:center">ফোন আড়াআড়ি (landscape) ধরো</div>
+</div>
+<div id="end" class="full"><h1 id="res"></h1><div id="stat"></div><button id="again">আবার খেলো</button></div>
+
+<script>
+const $=id=>document.getElementById(id), P='mh-arfps-';
+let hp,nades,cur=1,last=0,shots,hits,on=false,solo=false,conn,peer,model,boxes=[],seen=0,busy=false,ac,foe=500,zoom=false,reloading=false,auto,noiseBuf;
+const metal='fill="#2b2f33" stroke="#8a949c" stroke-width="1.5"', wood='fill="#7a4a24" stroke="#c28a55"';
+// auto: চেপে ধরলে গুলি চলে
+const W=[
+ {n:'পিস্তল',mag:12,max:48,rate:250,auto:false,dmg:25,reload:1100,kick:14,y:34,
+  art:`<path ${metal} d="M50 30h85v22h-8l18 55h-32l-14-45H82l-8-10H50z"/>`},
+ {n:'রাইফেল',mag:30,max:90,rate:100,auto:true,dmg:20,reload:1800,kick:9,y:36,
+  art:`<path ${metal} d="M0 32h45v-6h60l6-10h30v14h25v26h-40l12 46h-28l-14-46H45V42H0z"/><path ${wood} d="M166 32l40 8v36l-40-20zM48 42h40v16H48z"/>`},
+ {n:'শটগান',mag:6,max:30,rate:950,auto:false,dmg:0,reload:2400,kick:30,y:36,
+  art:`<path ${metal} d="M0 28h130v12H0zM8 44h120v8H8zM110 26h55v32h-55z"/><g id="pump"><rect ${wood} x="40" y="40" width="50" height="18" rx="6"/></g><path ${wood} d="M160 30l48 20v45l-35-10-20-27z"/>`}
+];
+
+function beep(f,t=.08,type='square',when=0,vol=.2){
+  if(!ac)return;const o=ac.createOscillator(),g=ac.createGain(),s=ac.currentTime+when;
+  o.type=type;o.frequency.setValueAtTime(f,s);o.frequency.exponentialRampToValueAtTime(f/3,s+t);
+  g.gain.setValueAtTime(vol,s);g.gain.exponentialRampToValueAtTime(.001,s+t);
+  o.connect(g).connect(ac.destination);o.start(s);o.stop(s+t);
+}
+function noise(freq,t,vol,when=0){
+  if(!ac)return;
+  if(!noiseBuf){noiseBuf=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}
+  const n=ac.createBufferSource(),f=ac.createBiquadFilter(),g=ac.createGain(),s=ac.currentTime+when;
+  n.buffer=noiseBuf;f.frequency.value=freq;g.gain.setValueAtTime(vol,s);g.gain.exponentialRampToValueAtTime(.001,s+t);
+  n.connect(f).connect(g).connect(ac.destination);n.start(s);n.stop(s+t);
+}
+const click=(when,f=2500)=>{noise(f,.05,.5,when);beep(f/2,.04,'square',when,.1)};
+function gunSound(i){
+  if(i===0){noise(3500,.14,.7);beep(420,.1,'square',0,.25)}
+  if(i===1){noise(2200,.11,.8);beep(180,.09,'sawtooth',0,.3)}
+  if(i===2){noise(900,.45,1);beep(90,.35,'sine',0,.8);click(.45,1500);click(.65,2200)}
+}
+function anim(id,frames,ms,delay=0){$(id).animate(frames,{duration:ms,delay,easing:'ease-out'})}
+function fireAnim(w){
+  anim('wp',[{transform:'none'},{transform:`translate(${w.kick}px,${w.kick*.7}px) rotate(${w.kick*.5}deg)`,offset:.25},{transform:'none'}],Math.min(w.rate*1.5,420));
+  $('mf').setAttribute('transform',`translate(${cur?0:50} ${w.y}) scale(${cur===2?1.8:1})`);
+  anim('mf',[{opacity:1},{opacity:0}],90);
+  anim('shell',[{opacity:1,transform:'none'},{opacity:0,transform:'translate(70px,-60px) rotate(400deg)'}],450,cur===2?450:0);
+  if(cur===2){anim('pump',[{transform:'none'},{transform:'translateX(30px)'},{transform:'none'}],350,420);
+    anim('flash',[{opacity:.5,filter:'sepia(1)'},{opacity:0}],120)}
+}
+function equip(i){
+  cur=i;clearInterval(auto);$('art').innerHTML=W[i].art;$('sw').textContent=W[i].n+' ⇄';
+  anim('wp',[{transform:'translateY(120px) rotate(30deg)'},{transform:'none'}],320);click(.1);click(.25,1800);hud();
+}
+function say(t){$('msg').textContent=t}
+function hud(){
+  const w=W[cur];
+  $('hp').textContent='❤ '+hp;$('am').textContent=w.ammo+' / '+w.res;$('nn').textContent=nades;
+  $('hpb').style.height=hp/5+'%';$('amb').style.height=w.ammo/w.mag*100+'%';
+}
+function camError(e){
+  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia||location.protocol==='content:')
+    return 'এভাবে খুললে ক্যামেরা চলবে না। ফাইলটা HTTPS লিংকে আপলোড করে Chrome-এ খোলো।';
+  if(e.name==='NotAllowedError'||e.name==='SecurityError')
+    return 'অনুমতি বন্ধ আছে। ঠিকানার পাশের 🔒 চেপে Permissions → Camera → Allow করো, তারপর পেজ রিলোড দাও।';
+  if(e.name==='NotReadableError')return 'অন্য অ্যাপ ক্যামেরা ব্যবহার করছে। সেটা বন্ধ করে আবার চাপো।';
+  if(e.name==='NotFoundError')return 'এই ডিভাইসে ক্যামেরা পাওয়া যায়নি।';
+  return 'ক্যামেরা চালু হয়নি ('+e.name+')';
+}
+async function openCamera(){
+  const v=$('cam');
+  try{
+    if(!v.srcObject?.active){
+      $('st').textContent='ক্যামেরার অনুমতি চাইছে… Allow চাপো';
+      const md=navigator.mediaDevices;
+      v.srcObject=await md.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}}})
+        .catch(e=>{if(e.name==='OverconstrainedError')return md.getUserMedia({video:true});throw e});
+    }
+    await v.play();
+  }catch(e){$('st').textContent=camError(e);throw e}
+  $('perm').style.display='none';$('st').textContent='ক্যামেরা চালু হয়েছে';
+}
+let loading;
+async function setup(){
+  ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume();
+  if(window.DeviceOrientationEvent?.requestPermission) DeviceOrientationEvent.requestPermission().catch(()=>{});
+  await openCamera();
+  if(!model){
+    $('st').textContent='লোড হচ্ছে…';
+    try{
+      loading=loading||cocoSsd.load({base:'lite_mobilenet_v2'}).then(m=>{model=m;detect()});
+      await loading;
+    }catch(e){loading=null;$('st').textContent='মডেল লোড হয়নি। ইন্টারনেট চেক করে আবার চাপো।';throw e}
+  }
+  $('st').textContent='প্রস্তুত';
+}
+$('perm').onclick=()=>openCamera().catch(()=>{});
+async function detect(){
+  const v=$('cam');
+  if(v.videoWidth&&!busy){busy=true;
+    try{boxes=(await model.detect(v,5,.4)).filter(o=>o.class==='person');seen=Date.now()}catch(e){}
+    busy=false}
+  setTimeout(detect,80);
+}
+
+function start(){
+  hp=500;foe=500;W.forEach(w=>{w.ammo=w.mag;w.res=w.max});nades=2;shots=hits=0;on=true;reloading=false;
+  $('menu').style.display=$('end').style.display='none';equip(1);say(solo?'প্র্যাকটিস: মানুষের দিকে তাক করো':'যুদ্ধ শুরু!');
+}
+function finish(win){
+  if(!on)return;on=false;
+  $('res').textContent=win?'VICTORY':'DEFEAT';
+  $('stat').textContent=`গুলি ${shots} · লেগেছে ${hits}`;$('end').style.display='flex';
+  beep(win?660:120,.6,'triangle');
+}
+// ভিডিওর মাঝখান মানুষের বাক্সের ভেতরে থাকলে হিট
+function target(pad=.1){
+  if(Date.now()-seen>600)return null;
+  const x=$('cam').videoWidth/2,y=$('cam').videoHeight/2;
+  for(const {bbox:[bx,by,w,h]} of boxes)
+    if(x>bx+w*pad&&x<bx+w*(1-pad)&&y>by&&y<by+h)return {head:y<by+h*.22,near:Math.min(1,h/$('cam').videoHeight)};
+  return null;
+}
+function damage(d){
+  hits++;$('dmg').textContent=d;beep(900,.05,'sine');
+  clearTimeout(damage.t);damage.t=setTimeout(()=>$('dmg').textContent='',500);
+  if(solo){foe-=d;if(foe<=0)finish(true)}else conn.send({t:'hit',d});
+}
+function shoot(){
+  const w=W[cur],now=Date.now();
+  if(!on||reloading||now-last<w.rate-10)return;
+  if(!w.ammo){say(w.res?'রিলোড করো ⟳':'গুলি শেষ! ফোন মাটির দিকে ধরে ⟳ চাপো');click(0);return}
+  last=now;w.ammo--;shots++;gunSound(cur);fireAnim(w);navigator.vibrate?.(cur===2?80:20);
+  // শটগান: ছড়িয়ে লাগে, কাছে হলে ড্যামেজ বেশি
+  const t=target(cur===2?-.15:.1);
+  if(t)damage(cur===2?Math.round(30+90*t.near):t.head?w.dmg*2:w.dmg);
+  hud();
+}
+for(const id of ['fire','fire2']){
+  $(id).onpointerdown=e=>{e.target.setPointerCapture?.(e.pointerId);clearInterval(auto);shoot();if(W[cur].auto)auto=setInterval(shoot,W[cur].rate)};
+  $(id).onpointerup=$(id).onpointercancel=()=>clearInterval(auto);
+}
+$('sw').onclick=()=>{if(on&&!reloading)equip((cur+1)%3)};
+let tilt=null;
+addEventListener('deviceorientation',e=>{if(e.beta!=null)tilt=Math.abs(e.gamma)});
+$('rel').onclick=()=>{
+  const w=W[cur];
+  if(!on||reloading)return;
+  if(!w.res){
+    // আড়াআড়ি ফোনে gamma কম মানে ক্যামেরা নিচের দিকে
+    if(tilt!==null&&tilt>40){say('মাটির দিকে ক্যামেরা ধরো');return}
+    W.forEach(g=>g.res=g.max);say('গুলি পেয়েছ!');click(0);click(.15);hud();return;
+  }
+  if(w.ammo===w.mag)return;
+  reloading=true;clearInterval(auto);say('রিলোড হচ্ছে…');
+  anim('wp',[{transform:'none'},{transform:'translate(10px,45px) rotate(-28deg)',offset:.2},{transform:'translate(10px,45px) rotate(-20deg)',offset:.8},{transform:'none'}],w.reload);
+  const sec=w.reload/1000;
+  if(cur===2)for(let i=0;i<Math.min(w.mag-w.ammo,w.res);i++)click(.3+i*.28,1600);
+  else{click(.2,1800);click(sec*.6,1200)}
+  click(sec-.2,3000);
+  setTimeout(()=>{const n=Math.min(w.mag-w.ammo,w.res);w.ammo+=n;w.res-=n;reloading=false;say('');hud()},w.reload);
+};
+$('aim').onclick=()=>{zoom=!zoom;$('cam').style.transform=zoom?'scale(1.7)':'';$('gun').style.right=zoom?'29%':'12%'};
+$('nade').onclick=()=>{
+  if(!on||!nades)return;nades--;hud();say('গ্রেনেড!');
+  setTimeout(()=>{if(!on)return;noise(500,1,1);beep(70,.8,'sine',0,.9);anim('flash',[{opacity:1,background:'#ffb020'},{opacity:0}],600);if(boxes.length&&Date.now()-seen<600)damage(100)},1200);
+};
+
+function wire(c){
+  conn=c;solo=false;
+  c.on('open',start);
+  c.on('data',m=>{
+    if(m.t==='again')return start();
+    if(m.t==='win')return finish(true);
+    if(!on)return;
+    hp=Math.max(0,hp-m.d);hud();beep(90,.15);navigator.vibrate?.(150);
+    $('flash').style.opacity=1;setTimeout(()=>$('flash').style.opacity=0,200);
+    if(!hp){c.send({t:'win'});finish(false)}
+  });
+  c.on('close',()=>{on=false;say('সংযোগ কেটে গেছে');$('menu').style.display='flex'});
+}
+$('host').onclick=async()=>{
+  await setup();peer?.destroy();
+  const code=1000+Math.floor(Math.random()*9000);
+  peer=new Peer(P+code);
+  peer.on('open',()=>$('st').textContent='কোড: '+code+' (বন্ধুকে বলো)');
+  peer.on('connection',wire);
+  peer.on('error',()=>$('st').textContent='সমস্যা হয়েছে, আবার চাপো');
+};
+$('join').onclick=async()=>{
+  await setup();peer?.destroy();peer=new Peer();
+  peer.on('open',()=>{$('st').textContent='যুক্ত হচ্ছে…';wire(peer.connect(P+$('code').value.trim()))});
+  peer.on('error',()=>$('st').textContent='কোড মিলছে না বা নেট সমস্যা');
+};
+$('solo').onclick=async()=>{await setup();solo=true;start()};
+$('again').onclick=()=>{if(!solo)conn.send({t:'again'});start()};
+</script>
+</body>
+</html>
